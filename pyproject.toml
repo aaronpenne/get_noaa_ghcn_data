@@ -1,0 +1,32 @@
+[project]
+name = "get-noaa-ghcn-data"
+version = "2.0.0"
+description = "Convert NOAA GHCN-Daily station data to tidy CSV or Parquet"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Aaron Penne" }]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+parquet = ["pyarrow>=14"]
+
+[project.scripts]
+ghcn = "ghcn:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pyarrow>=14", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["ghcn.py"]
+
+[tool.pytest.ini_options]
+markers = ["network: hits NOAA servers (deselect with -m 'not network')"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 120

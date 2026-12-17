@@ -1,75 +1,95 @@
-Get NOAA GHCN Data
-==================
+# get_noaa_ghcn_data
 
-This tool functions as an interface to the extensive weather data in the [NOAA GHCN database](https://www.ncdc.noaa.gov/data-access/land-based-station-data/land-based-datasets/global-historical-climatology-network-ghcn). No manually digging through the FTP server or going through Google Big Query, just directly download your station's weather from the command line.
+[![CI](https://github.com/aaronpenne/get_noaa_ghcn_data/actions/workflows/ci.yml/badge.svg)](https://github.com/aaronpenne/get_noaa_ghcn_data/actions/workflows/ci.yml)
 
-<p align="center"><img src="https://github.com/aaronpenne/get_noaa_ghcn_data/blob/master/screenshots/usage_mac.gif" alt="Screen capture of program usage."></p>
+Turn NOAA's [GHCN-Daily](https://www.ncei.noaa.gov/products/land-based-station/global-historical-climatology-network-daily) station archive (100+ years of daily weather for 100,000+ stations) into clean CSV or Parquet, with real units and validated output.
 
-get_noaa_ghcn_data.py
----------------------
-Run this tool from the command line to:
-- Search for a Global Historical Climatology Network (GHCN) station ID using plain text
-- Download a station's daily weather data in raw .dly format
-- Download a station's daily weather data in a reformatted .csv for easy analysis
+![Searching for a station and downloading it](docs/cli.png)
 
-The format of each station's daily measurements are fixed width files with one row per month per element, and multiple columns for the days:
+![Raw .dly file versus converted table](docs/wide.png)
 
-```
-    ------------------------------
-    Variable   Columns   Type
-    ------------------------------
-    ID            1-11   Character
-    YEAR         12-15   Integer
-    MONTH        16-17   Integer
-    ELEMENT      18-21   Character
-    VALUE1       22-26   Integer
-    MFLAG1       27-27   Character
-    QFLAG1       28-28   Character
-    SFLAG1       29-29   Character
-    VALUE2       30-34   Integer
-    MFLAG2       35-35   Character
-    QFLAG2       36-36   Character
-    SFLAG2       37-37   Character
-      .           .          .
-      .           .          .
-      .           .          .
-    VALUE31    262-266   Integer
-    MFLAG31    267-267   Character
-    QFLAG31    268-268   Character
-    SFLAG31    269-269   Character
+## Install
+
+```sh
+pip install git+https://github.com/aaronpenne/get_noaa_ghcn_data            # CSV only, no dependencies
+pip install "get-noaa-ghcn-data[parquet] @ git+https://github.com/aaronpenne/get_noaa_ghcn_data"
 ```
 
-This tool parses all of the station's available data and outputs it with one row per day, and multiple columns for the elements. This is easier to analyze programattically and read, as seen below: 
+Python 3.10+. Or run without installing: `uvx --from git+https://github.com/aaronpenne/get_noaa_ghcn_data ghcn --help`.
 
-![Screenshot of reformatted .csv file](https://github.com/aaronpenne/get_noaa_ghcn_data/blob/master/screenshots/csv.png)
+## Use
 
+```sh
+ghcn stations "san francisco"                 # find a station id
+ghcn get USW00023234 -o sf.csv                # every element, long format
+ghcn get USW00023234 -o sf.csv --wide         # one row per day
+ghcn get USW00023234 -o sf.parquet --elements TMAX,TMIN,PRCP --start 1990-01-01
+ghcn get USW00023234.dly                      # convert a local .dly, CSV to stdout
+```
 
-Background
-----------
+| Option | Effect |
+|---|---|
+| `-o FILE` | `.csv` or `.parquet`; writes `FILE.json` with provenance alongside. Omit for CSV on stdout |
+| `--wide` | one row per date, columns `<ELEMENT>_<unit>` plus `_mflag`/`_qflag`/`_sflag` |
+| `--elements` | comma-separated codes, e.g. `TMAX,TMIN,PRCP` |
+| `--start`, `--end` | inclusive `YYYY-MM-DD` |
+| `--drop-flagged` | drop values that failed a NOAA quality check |
+| `--keep-dly` | also save the raw `.dly` |
 
-> The Global Historical Climatology Network (GHCN) is an integrated database of climate summaries from land surface stations across the globe that have been subjected to a common suite of quality assurance reviews. The data are obtained from more than 20 sources. Some data are more than 175 years old while others are less than an hour old. GHCN is the official archived dataset, and it serves as a replacement product for older NCEI-maintained datasets that are designated for daily temporal resolution
+## Output
 
-The five core elements (measurements) are:
-- PRCP = Precipitation (tenths of mm)
-- SNOW = Snowfall (mm)
-- SNWD = Snow depth (mm)
-- TMAX = Maximum temperature (tenths of degrees C)
-- TMIN = Minimum temperature (tenths of degrees C)
+**Long** (default), one row per observation:
 
-For a full list of possible elements (measurements) see the [codebook](https://www1.ncdc.noaa.gov/pub/data/ghcn/daily/readme.txt).
+```
+station,date,element,value,unit,mflag,qflag,sflag
+USW00093134,1906-04-01,TMAX,16.1,degC,,,6
+USW00093134,1906-04-04,PRCP,7.6,mm,,,6
+```
 
-The five core elements which are recorded by most stations are precipitation, snow, snow depth, max temp, and min temp. There are several other attributes that may or may not be recorded in each station's dataset including: average cloudiness, average daily wind direction, average daily wind speed, water evaporation, time of fastest wind, frozen ground layer depth, water depth gauge heights, evaporation pan water temperature, percent of day that is sunshine, soil temp, soil type, ice thickness, direction of fastest winds, weather type, multiday measurements, and number of days included in multiday measurements. There are also flags indicating measurement details, quality details, and the source agency of the measurement.
+- **value** is in real units. NOAA stores tenths of °C, tenths of mm and so on; the tool divides them out. The `unit` column and the `.json` sidecar list the unit for every element.
+- **Missing** values (`-9999` in the source) are left out. A day with no row has no measurement.
+- **Flags** come straight from NOAA ([readme §III](https://www.ncei.noaa.gov/pub/data/ghcn/daily/readme.txt)), empty when not set:
+  - `mflag`: how it was measured. Watch for `T` = trace: precipitation or snow too small to measure, recorded as 0.
+  - `qflag`: failed quality check. NOAA flags about 0.3% of values and keeps them; drop them with `--drop-flagged`.
+  - `sflag`: data source.
+- **Sidecar** `FILE.json`: source URL, GHCN version, retrieval time, row count, date range and units, so the output can be traced back and cited.
 
-Dependencies
-------------
-- [Python 3](https://www.python.org/)
-- [pandas](https://github.com/pandas-dev/pandas)
+## Validation
 
-Developed with Python 3.6 on Windows 10. 
+Each `.dly` line is checked as it is parsed. Any of these errors stops the run instead of writing bad output:
 
+- line length other than 269
+- malformed station id, month or element
+- a station id that doesn't match the requested one
+- duplicate month records
+- a value that isn't an integer
+- a value on a date that doesn't exist (e.g. April 31)
 
-License
--------
-[MIT License](https://github.com/aaronpenne/get_noaa_ghcn_data/blob/master/LICENSE.md) © Aaron Penne
+Unknown flag codes produce a warning.
 
-Disclaimer: This project is not affiliated with NOAA or GHCN in any way.
+Tests (`uv run pytest`) cover:
+
+- a golden-file fixture from real station data
+- a lossless round trip back to the raw fields
+- one output row per non-missing source value
+- every validation error
+
+The `network` test compares output against NOAA's own CSV export for a live station, value by value.
+
+## Notes on the data
+
+- **Daily totals:** precipitation can be reported as multi-day totals (`MDPR` with `DAPR` days), so summing `PRCP` alone undercounts.
+- **Observing day:** many US cooperative stations end their "day" in the morning, not at midnight.
+- **Citation:** cite the dataset as NOAA requests, using the version from the sidecar: Menne et al. (2012), GHCN-Daily Version 3, [doi:10.7289/V5D21VHZ](https://doi.org/10.7289/V5D21VHZ).
+
+## Development
+
+```sh
+uv sync
+uv run pytest -m "not network"
+uv run ruff check . && uv run ruff format --check .
+```
+
+## License
+
+[MIT](LICENSE.md) © Aaron Penne. Not affiliated with NOAA.
