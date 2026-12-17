@@ -76,7 +76,7 @@ def test_unit_of(element, expected):
     "line,message",
     [
         (blank_line()[:-1], "expected 269 characters"),
-        (blank_line(station="usw0009313x"), "bad station id"),
+        (blank_line(station="USW 0009313"), "bad station id"),
         (blank_line(month=13), "bad year/month"),
         (blank_line(element="tm-x"), "bad element"),
         (set_day(blank_line(), 2, "abc"), "not an integer"),
@@ -99,6 +99,12 @@ def test_station_mismatch_and_duplicates_raise():
 def test_unknown_flag_warns():
     with pytest.warns(UserWarning, match="unknown QFLAG"):
         list(ghcn.parse_dly([set_day(blank_line(), 1, 100, " ?0")]))
+
+
+@pytest.mark.parametrize("station", ["BR00C3-0020", "US10adam001"])
+def test_real_ids_with_hyphen_or_lowercase(station):
+    obs = list(ghcn.parse_dly([set_day(blank_line(station=station), 1, 5)]))
+    assert obs[0].station == station
 
 
 def test_tolerates_crlf_and_blank_lines():
@@ -155,6 +161,60 @@ def test_parquet_round_trip(tmp_path, wide):
         assert [ghcn.Obs(**r) for r in table.to_pylist()] == obs
 
 
+def test_imperial_conversion():
+    obs = [
+        ghcn.Obs("X", dt.date(2000, 1, 1), "TMAX", 0.0, "degC", "", "", ""),
+        ghcn.Obs("X", dt.date(2000, 1, 1), "PRCP", 25.4, "mm", "", "", ""),
+        ghcn.Obs("X", dt.date(2000, 1, 1), "AWND", 4.47, "mps", "", "", ""),
+        ghcn.Obs("X", dt.date(2000, 1, 1), "WT01", 1.0, "occurred", "", "", ""),
+    ]
+    assert [(o.value, o.unit) for o in ghcn.to_imperial(obs)] == [
+        (32.0, "degF"),
+        (1.0, "in"),
+        (10.0, "mph"),
+        (1.0, "occurred"),
+    ]
+
+
+def test_multiday_warning():
+    d = dt.date(2000, 1, 1)
+    obs = [ghcn.Obs("X", d, "PRCP", 1.0, "mm", "", "", ""), ghcn.Obs("X", d, "MDPR", 9.0, "mm", "", "", "")]
+    assert ghcn.multiday_warnings(obs) == [
+        "1 MDPR values hold multi-day PRCP totals not included in PRCP; sum both for totals"
+    ]
+    assert ghcn.multiday_warnings(obs[:1]) == []
+
+
+def test_obs_time_join_and_output():
+    csv_text = "USW00093134,19060401,TMAX,161,,,6,0800\nUSW00093134,19060401,TMIN,89,,,6,\n"
+    times = ghcn.parse_obs_times(io.StringIO(csv_text))
+    assert times == {(dt.date(1906, 4, 1), "TMAX"): "0800"}
+    obs = ghcn.add_obs_times(ghcn.select(ghcn.parse_dly(sample_lines()), {"TMAX", "TMIN"}), times)
+    long_, wide = io.StringIO(), io.StringIO()
+    ghcn.write_csv(obs[:2], long_)
+    ghcn.write_csv(obs[:2], wide, wide=True)
+    assert long_.getvalue().splitlines()[:2] == [
+        "station,date,element,value,unit,mflag,qflag,sflag,obs_time",
+        "USW00093134,1906-04-01,TMAX,16.1,degC,,,6,0800",
+    ]
+    assert "TMAX_obs_time" in wide.getvalue() and "TMIN_obs_time" not in wide.getvalue()
+    with pytest.raises(ValueError, match="expected 8"):
+        ghcn.parse_obs_times(io.StringIO("a,b,c\n"))
+
+
+def test_jsonl_omits_empty_fields():
+    buf = io.StringIO()
+    ghcn.write_jsonl(ghcn.select(ghcn.parse_dly(sample_lines()))[:1], buf)
+    assert json.loads(buf.getvalue()) == {
+        "station": "USW00093134",
+        "date": "1906-04-01",
+        "element": "TMAX",
+        "value": 16.1,
+        "unit": "degC",
+        "sflag": "6",
+    }
+
+
 def test_ghcnd_version():
     text = "The current version of GHCN Daily is 3.35-upd-2026121618 (i.e, an update ..."
     assert ghcn._ghcnd_version(text) == "3.35-upd-2026121618"
@@ -176,6 +236,47 @@ def test_parse_stations():
     assert s[0] == ghcn.Station("USW00093134", 34.0236, -118.2911, 54.6, "CA", "LOS ANGELES DOWNTOWN/USC", "", "", "")
     assert (s[1].gsn, s[1].wmo_id) == ("GSN", "72278")
     assert (s[2].elevation_m, s[2].state, s[2].hcn_crn) == (None, "", "HCN")
+
+
+INVENTORY = """\
+USW00093134  34.0236 -118.2911 TMAX 1921 2026
+USW00093134  34.0236 -118.2911 TMIN 1921 2026
+USW00093134  34.0236 -118.2911 PRCP 1906 1999
+USW00023183  33.4278 -112.0036 TMAX 1933 2026
+USW00023183  33.4278 -112.0036 TMIN 1933 2026
+USW00023183  33.4278 -112.0036 PRCP 1896 2026
+"""
+
+
+def test_inventory_coverage():
+    inv = ghcn.parse_inventory(INVENTORY.splitlines())
+    assert inv["USW00093134"]["PRCP"] == (1906, 1999)
+    assert ghcn.covers(inv, "USW00093134", ["TMAX", "PRCP"], (1950, 1999))
+    assert not ghcn.covers(inv, "USW00093134", ["PRCP"], (1950, 2000))
+    assert not ghcn.covers(inv, "USW00093134", ["SNOW"])
+    assert not ghcn.covers(inv, "NOPE0000000", ["TMAX"])
+
+
+def test_distance_km():
+    assert ghcn.distance_km(0, 0, 0, 0) == 0
+    assert abs(ghcn.distance_km(34.0522, -118.2437, 40.7128, -74.0060) - 3936) < 5  # LA to NYC
+
+
+def test_cache_refreshes_only_when_stale(tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(ghcn, "fetch", lambda url: calls.append(url) or b"v%d" % len(calls))
+    path = ghcn.cached("x.txt")
+    assert path.read_bytes() == b"v1"
+    ghcn.cached("x.txt")
+    assert len(calls) == 1  # fresh: no download
+    old = time.time() - 8 * 86400
+    os.utime(path, (old, old))
+    assert ghcn.cached("x.txt").read_bytes() == b"v2"
+    assert not list(tmp_path.glob("ghcn/*.tmp"))
 
 
 def test_search_stations():
@@ -208,7 +309,9 @@ def test_cli_stdout(capsys):
     "argv,message",
     [
         (["get", "not-a-station"], "neither a file nor"),
-        (["get", str(SAMPLE), "-o", "x.txt"], "must end in .csv or .parquet"),
+        (["get", str(SAMPLE), "-o", "x.txt"], "must end in .csv, .jsonl or .parquet"),
+        (["get", str(SAMPLE), "--obs-time"], "needs a station id"),
+        (["stations"], "give a name"),
         (["get", str(SAMPLE), "--elements", "NOPE"], "no observations"),
     ],
 )
@@ -217,17 +320,70 @@ def test_cli_errors(argv, message, capsys):
     assert message in capsys.readouterr().err
 
 
-def test_cli_bad_date_exits():
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["get", str(SAMPLE), "--start", "1907/05/07"],
+        ["get", str(SAMPLE), "--elements", "TOOLONG"],
+        ["get", str(SAMPLE), "--units", "kelvin"],
+        ["stations", "--near", "91,0"],
+        ["stations", "--years", "2020-1990"],
+    ],
+)
+def test_cli_bad_arguments_exit(argv):
     with pytest.raises(SystemExit):
-        ghcn.main(["get", str(SAMPLE), "--start", "1907/05/07"])
+        ghcn.main(argv)
+
+
+def test_cli_imperial_jsonl(tmp_path):
+    out = tmp_path / "out.jsonl"
+    argv = ["get", str(SAMPLE), "-o", str(out), "--units", "imperial", "--start", "1906-04-04", "--end", "1907-05-07"]
+    assert ghcn.main(argv) == 0
+    recs = [json.loads(line) for line in out.read_text().splitlines()]
+    assert recs[0] == {
+        "station": "USW00093134",
+        "date": "1906-04-04",
+        "element": "TMAX",
+        "value": 64.04,  # 17.8 C
+        "unit": "degF",
+        "sflag": "6",
+    }
+    assert {"date": "1907-05-07", "element": "PRCP", "value": 0.051, "unit": "in"}.items() <= recs[-1].items()  # 1.3 mm
+    assert json.loads(Path(f"{out}.json").read_text())["units"]["TMAX"] == "degF"
+
+
+def test_stations_cli_filters_by_distance_and_coverage(monkeypatch, capsys):
+    stations = list(ghcn.parse_stations(STATIONS.splitlines()))
+    monkeypatch.setattr(ghcn, "load_stations", lambda: stations)
+    monkeypatch.setattr(ghcn, "load_inventory", lambda: ghcn.parse_inventory(INVENTORY.splitlines()))
+
+    def ids(argv):
+        assert ghcn.main(argv) == 0
+        return [line[:11] for line in capsys.readouterr().out.splitlines()[1:]]
+
+    assert ids(["stations", "--near", "33.5,-112"]) == ["USW00023183", "USW00093134", "ASN00000001"]  # nearest first
+    assert ids(["stations", "--near", "33.5,-112", "--years", "1925"]) == ["USW00093134"]  # temperature since 1925
+    assert ids(["stations", "--state", "CA"]) == ["USW00093134"]
+    assert ids(["stations", "--near", "0,0", "--elements", "PRCP", "--years", "2000-2020"]) == ["USW00023183"]
+    assert ghcn.main(["stations", "nowhere"]) == 1
 
 
 # --- live check against NOAA's own CSV (differential test) ---------------------------
 
 
 @pytest.mark.network
-def test_matches_noaa_by_station_csv():
-    station = "USW00093134"
+@pytest.mark.parametrize(
+    "station",
+    [
+        "USW00093134",  # first-order weather station (LA)
+        "USC00042319",  # co-op, multiple observation times
+        "US1COBO0004",  # CoCoRaHS volunteer gauge
+        "USS0005K14S",  # SNOTEL
+        "BR00C3-0020",  # id with a hyphen
+        "AYM00089606",  # Antarctica
+    ],
+)
+def test_matches_noaa_by_station_csv(station):
     dly = ghcn.fetch(f"{ghcn.BASE_URL}/all/{station}.dly").decode("ascii").splitlines()
     ours = {
         (o.date.strftime("%Y%m%d"), o.element): (

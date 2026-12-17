@@ -1,7 +1,7 @@
 [project]
 name = "get-noaa-ghcn-data"
-version = "2.0.0"
-description = "Convert NOAA GHCN-Daily station data to tidy CSV or Parquet"
+version = "2.1.0"
+description = "Convert NOAA GHCN-Daily station data to tidy CSV, JSON Lines or Parquet"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Aaron Penne" }]

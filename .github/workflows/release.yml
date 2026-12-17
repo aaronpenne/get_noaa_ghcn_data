@@ -1,0 +1,29 @@
+# Publishes to PyPI when a GitHub release is published.
+# One-time setup: https://pypi.org/manage/account/publishing/ -> add a pending publisher
+#   project get-noaa-ghcn-data, owner aaronpenne, repo get_noaa_ghcn_data, workflow release.yml, environment pypi
+name: Release
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing; no API token stored
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: false  # never build a release from a cache
+      - run: uv run pytest -m "not network"
+      - name: Tag matches package version
+        run: test "${GITHUB_REF_NAME#v}" = "$(uv run python -c 'import ghcn; print(ghcn.__version__)')"
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

@@ -29,7 +29,7 @@ wheels = [
 
 [[package]]
 name = "get-noaa-ghcn-data"
-version = "2.0.0"
+version = "2.1.0"
 source = { editable = "." }
 
 [package.optional-dependencies]
